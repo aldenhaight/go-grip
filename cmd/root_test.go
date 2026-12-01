@@ -81,3 +81,30 @@ func TestRootRejectsUnknownLogLevel(t *testing.T) {
 		}
 	}
 }
+
+func TestRootRejectsUnknownWatchMode(t *testing.T) {
+	if f := rootCmd.Flags().Lookup("watch"); f == nil || f.DefValue != "auto" {
+		t.Fatalf("expected a --watch flag defaulting to auto, got %+v", f)
+	}
+
+	rootCmd.SetArgs([]string{"--browser=false", "--port=1", "--watch=inotify"})
+	rootCmd.SetOut(io.Discard)
+	rootCmd.SetErr(io.Discard)
+	t.Cleanup(func() {
+		rootCmd.SetArgs(nil)
+		_ = rootCmd.Flags().Set("watch", "auto")
+		_ = rootCmd.Flags().Set("browser", "true")
+		_ = rootCmd.Flags().Set("port", "6419")
+	})
+
+	err := rootCmd.Execute()
+	if err == nil {
+		t.Fatal("expected an error for an unknown watch mode")
+	}
+	msg := err.Error()
+	for _, want := range []string{"--watch", `"inotify"`, "auto, notify, poll"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("error %q should mention %s", msg, want)
+		}
+	}
+}

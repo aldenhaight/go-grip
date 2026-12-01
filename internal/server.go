@@ -36,6 +36,7 @@ type Server struct {
 	port         int
 	browser      bool
 	enableReload bool
+	watchMode    WatchMode
 	hub          *Hub
 	log          *slog.Logger
 }
@@ -46,6 +47,12 @@ const reloadDebounce = 100 * time.Millisecond
 
 // eventsPath is the live reload WebSocket endpoint.
 const eventsPath = "/__grip/events"
+
+// SetWatchMode selects how live reload notices file changes. The default is
+// WatchAuto. Call it before Serve.
+func (s *Server) SetWatchMode(mode WatchMode) {
+	s.watchMode = mode
+}
 
 // reloading reports whether live reload is on: requested and backed by a
 // running hub.
@@ -73,7 +80,7 @@ func (s *Server) Serve(file string) error {
 	}
 
 	if s.enableReload {
-		src, err := newFsnotifySource()
+		src, err := newWatchSource(s.watchMode, s.log)
 		if err != nil {
 			s.log.Warn("❌ Error starting file watcher, auto-reload disabled", "err", err)
 			s.enableReload = false
