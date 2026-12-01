@@ -17,7 +17,10 @@ var rootCmd = &cobra.Command{
 	Version: buildVersion(),
 	Args:    cobra.MatchAll(cobra.OnlyValidArgs),
 	PreRunE: func(cmd *cobra.Command, args []string) error {
-		_, err := logLevel(cmd)
+		if _, err := logLevel(cmd); err != nil {
+			return err
+		}
+		_, err := watchMode(cmd)
 		return err
 	},
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -46,8 +49,23 @@ var rootCmd = &cobra.Command{
 
 		parser := internal.NewParser(disabledFeatures)
 		server := internal.NewServer(host, port, boundingBox, browser, !noReload, parser, logger)
+		mode, err := watchMode(cmd)
+		if err != nil {
+			return err
+		}
+		server.SetWatchMode(mode)
 		return server.Serve(file)
 	},
+}
+
+// watchMode returns the validated --watch value.
+func watchMode(cmd *cobra.Command) (internal.WatchMode, error) {
+	value, _ := cmd.Flags().GetString("watch")
+	mode, err := internal.ParseWatchMode(value)
+	if err != nil {
+		return "", fmt.Errorf("--watch: %w", err)
+	}
+	return mode, nil
 }
 
 // logLevel returns the validated --log-level value.
@@ -88,5 +106,7 @@ func init() {
 		"Disable optional markdown feature(s): "+strings.Join(internal.SupportedMarkdownFeatures(), ", "),
 	)
 	rootCmd.Flags().Bool("no-reload", false, "Disable automatic browser reload on file changes")
+	rootCmd.Flags().String("watch", string(internal.WatchAuto),
+		"How live reload notices changes: auto (change notifications, polling on filesystems without them, such as WSL's /mnt/c and network shares), notify or poll")
 	rootCmd.Flags().String("log-level", "info", "Log level on stderr: error, warn, info or debug")
 }
