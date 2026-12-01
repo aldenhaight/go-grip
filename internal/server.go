@@ -233,14 +233,14 @@ func (s *Server) newHandler(fsys http.FileSystem) http.Handler {
 	})
 
 	if !s.reloading() {
-		return s.logRequests(mux)
+		return s.logRequests(s.rejectForeignHost(mux))
 	}
 	// While reload is on, make the browser revalidate everything, so a
 	// reload never shows a heuristically cached image or stylesheet.
-	return s.logRequests(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return s.logRequests(s.rejectForeignHost(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-cache")
 		mux.ServeHTTP(w, r)
-	}))
+	})))
 }
 
 // serveEvents streams Server-Sent Events to one page: a "reload" event each

@@ -23,7 +23,7 @@ func TestRequestLogQuietAtInfo(t *testing.T) {
 	handler := server.newHandler(http.Dir(dir))
 
 	for _, p := range []string{"/a.md", "/", "/static/js/live-reload.js", "/missing.txt"} {
-		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, p, nil))
+		handler.ServeHTTP(httptest.NewRecorder(), localRequest(http.MethodGet, p, nil))
 	}
 	if out := buf.String(); out != "" {
 		t.Fatalf("expected no request output at info, got:\n%s", out)
@@ -48,7 +48,7 @@ func TestRequestLogAtDebug(t *testing.T) {
 	}
 	for _, tt := range tests {
 		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tt.path, nil))
+		handler.ServeHTTP(rec, localRequest(http.MethodGet, tt.path, nil))
 		if rec.Code != tt.status {
 			t.Fatalf("%s: status %d, want %d", tt.path, rec.Code, tt.status)
 		}
@@ -142,7 +142,7 @@ func TestEventsRejectionLogsWarning(t *testing.T) {
 	handler := server.newHandler(http.Dir(dir))
 
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, eventsPath+"?path=/../x.md", nil))
+	handler.ServeHTTP(rec, localRequest(http.MethodGet, eventsPath+"?path=/../x.md", nil))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status %d, want 400", rec.Code)
 	}

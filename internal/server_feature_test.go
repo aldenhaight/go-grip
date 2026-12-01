@@ -47,7 +47,7 @@ func TestMarkdownResponseOmitsDisabledFeatureAssets(t *testing.T) {
 			server := NewServer("localhost", 6419, false, false, false, NewParser([]string{tt.disabledFeature}), nil)
 			handler := server.newHandler(http.Dir(tmpDir))
 
-			req := httptest.NewRequest(http.MethodGet, "/README.md", nil)
+			req := localRequest(http.MethodGet, "/README.md", nil)
 			recorder := httptest.NewRecorder()
 			handler.ServeHTTP(recorder, req)
 

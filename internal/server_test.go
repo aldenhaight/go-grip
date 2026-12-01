@@ -29,7 +29,7 @@ func TestDirectoryListingIgnoresCacheValidators(t *testing.T) {
 	server := NewServer("localhost", 6419, false, false, false, NewParser(nil), nil)
 	handler := server.newHandler(http.Dir(tmpDir))
 
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req := localRequest(http.MethodGet, "/", nil)
 	req.Header.Set("If-Modified-Since", time.Now().Add(24*time.Hour).UTC().Format(http.TimeFormat))
 
 	recorder := httptest.NewRecorder()
@@ -57,7 +57,7 @@ func TestRegularFileStillSupportsConditionalRequests(t *testing.T) {
 	server := NewServer("localhost", 6419, false, false, false, NewParser(nil), nil)
 	handler := server.newHandler(http.Dir(tmpDir))
 
-	req := httptest.NewRequest(http.MethodGet, "/plain.txt", nil)
+	req := localRequest(http.MethodGet, "/plain.txt", nil)
 	req.Header.Set("If-Modified-Since", time.Now().Add(24*time.Hour).UTC().Format(http.TimeFormat))
 
 	recorder := httptest.NewRecorder()
@@ -79,7 +79,7 @@ func TestMarkdownResponsesDisableCaching(t *testing.T) {
 	server := NewServer("localhost", 6419, false, false, false, NewParser(nil), nil)
 	handler := server.newHandler(http.Dir(tmpDir))
 
-	req := httptest.NewRequest(http.MethodGet, "/README.md", nil)
+	req := localRequest(http.MethodGet, "/README.md", nil)
 	req.Header.Set("If-Modified-Since", time.Now().Add(24*time.Hour).UTC().Format(http.TimeFormat))
 
 	recorder := httptest.NewRecorder()
@@ -118,7 +118,7 @@ func TestHandlerTraversalRejected(t *testing.T) {
 	handler := server.newHandler(http.Dir(rootDir))
 
 	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/%2e%2e/secret.md", nil))
+	handler.ServeHTTP(recorder, localRequest(http.MethodGet, "/%2e%2e/secret.md", nil))
 
 	if recorder.Code != http.StatusNotFound {
 		t.Fatalf("expected status %d, got %d", http.StatusNotFound, recorder.Code)
@@ -144,7 +144,7 @@ func TestStaticServesVendoredMathJaxFonts(t *testing.T) {
 	}
 	for _, tt := range tests {
 		recorder := httptest.NewRecorder()
-		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, tt.path, nil))
+		handler.ServeHTTP(recorder, localRequest(http.MethodGet, tt.path, nil))
 
 		if recorder.Code != http.StatusOK {
 			t.Fatalf("%s: expected status %d, got %d", tt.path, http.StatusOK, recorder.Code)
@@ -159,7 +159,7 @@ func TestStaticServesVendoredMathJaxFonts(t *testing.T) {
 
 	// The embedded static tree must not expose anything outside it.
 	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/static/fonts/%2e%2e/%2e%2e/embed.go", nil))
+	handler.ServeHTTP(recorder, localRequest(http.MethodGet, "/static/fonts/%2e%2e/%2e%2e/embed.go", nil))
 	if recorder.Code == http.StatusOK || strings.Contains(recorder.Body.String(), "go:embed") {
 		t.Fatalf("static path escaped the embedded tree: status %d", recorder.Code)
 	}
@@ -186,7 +186,7 @@ func TestHandlerReadErrorReturns500(t *testing.T) {
 	handler := server.newHandler(http.Dir(tmpDir))
 
 	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/locked.md", nil))
+	handler.ServeHTTP(recorder, localRequest(http.MethodGet, "/locked.md", nil))
 	if recorder.Code != http.StatusInternalServerError {
 		t.Fatalf("expected status %d, got %d", http.StatusInternalServerError, recorder.Code)
 	}
@@ -195,7 +195,7 @@ func TestHandlerReadErrorReturns500(t *testing.T) {
 	}
 
 	recorder = httptest.NewRecorder()
-	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/a.md", nil))
+	handler.ServeHTTP(recorder, localRequest(http.MethodGet, "/a.md", nil))
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("expected the handler to keep serving with status %d, got %d", http.StatusOK, recorder.Code)
 	}
@@ -213,7 +213,7 @@ func TestHandlerUppercaseMarkdownExtension(t *testing.T) {
 	handler := server.newHandler(http.Dir(tmpDir))
 
 	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/B.MD", nil))
+	handler.ServeHTTP(recorder, localRequest(http.MethodGet, "/B.MD", nil))
 
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("expected status %d, got %d", http.StatusOK, recorder.Code)
@@ -306,7 +306,7 @@ func TestFilenameTitleResponses(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			recorder := httptest.NewRecorder()
-			request := httptest.NewRequest(http.MethodGet, tt.path, nil)
+			request := localRequest(http.MethodGet, tt.path, nil)
 			handler.ServeHTTP(recorder, request)
 
 			if recorder.Code != http.StatusOK {
@@ -339,7 +339,7 @@ func TestFolderPageRedirectsWithoutSlash(t *testing.T) {
 	}
 	for _, tt := range tests {
 		recorder := httptest.NewRecorder()
-		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, tt.path, nil))
+		handler.ServeHTTP(recorder, localRequest(http.MethodGet, tt.path, nil))
 		if recorder.Code != http.StatusMovedPermanently {
 			t.Fatalf("%s: expected status %d, got %d", tt.path, http.StatusMovedPermanently, recorder.Code)
 		}
@@ -400,7 +400,7 @@ func TestFolderPageRendersTemplate(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			recorder := httptest.NewRecorder()
-			handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, tt.path, nil))
+			handler.ServeHTTP(recorder, localRequest(http.MethodGet, tt.path, nil))
 
 			if recorder.Code != http.StatusOK {
 				t.Fatalf("expected status %d, got %d", http.StatusOK, recorder.Code)
@@ -438,7 +438,7 @@ func TestMarkdownPageDoesNotLoadListingAssets(t *testing.T) {
 	handler := server.newHandler(http.Dir(tmpDir))
 
 	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/a.md", nil))
+	handler.ServeHTTP(recorder, localRequest(http.MethodGet, "/a.md", nil))
 	if strings.Contains(recorder.Body.String(), "dir-listing") {
 		t.Fatalf("markdown page must not load listing assets")
 	}
@@ -473,7 +473,7 @@ func TestMarkdownPageLinksBackToFolder(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			recorder := httptest.NewRecorder()
-			handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, tt.path, nil))
+			handler.ServeHTTP(recorder, localRequest(http.MethodGet, tt.path, nil))
 			if recorder.Code != http.StatusOK {
 				t.Fatalf("expected status %d, got %d", http.StatusOK, recorder.Code)
 			}
@@ -513,7 +513,7 @@ func TestFolderPageHasNoBackLink(t *testing.T) {
 
 	for _, p := range []string{"/", "/sub/"} {
 		recorder := httptest.NewRecorder()
-		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, p, nil))
+		handler.ServeHTTP(recorder, localRequest(http.MethodGet, p, nil))
 		if recorder.Code != http.StatusOK {
 			t.Fatalf("%s: expected status %d, got %d", p, http.StatusOK, recorder.Code)
 		}
@@ -538,7 +538,7 @@ func TestFolderPageRendersReadme(t *testing.T) {
 	handler := server.newHandler(http.Dir(tmpDir))
 
 	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/docs/", nil))
+	handler.ServeHTTP(recorder, localRequest(http.MethodGet, "/docs/", nil))
 
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("expected status %d, got %d", http.StatusOK, recorder.Code)
@@ -587,13 +587,13 @@ func TestFolderPageListErrorReturns500(t *testing.T) {
 	handler := server.newHandler(fsys)
 
 	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/locked/", nil))
+	handler.ServeHTTP(recorder, localRequest(http.MethodGet, "/locked/", nil))
 	if recorder.Code != http.StatusInternalServerError {
 		t.Fatalf("expected status %d, got %d", http.StatusInternalServerError, recorder.Code)
 	}
 
 	recorder = httptest.NewRecorder()
-	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/open/", nil))
+	handler.ServeHTTP(recorder, localRequest(http.MethodGet, "/open/", nil))
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("expected the handler to keep serving with status %d, got %d", http.StatusOK, recorder.Code)
 	}
@@ -619,7 +619,7 @@ func TestFolderPageStaysInsideRoot(t *testing.T) {
 
 	for _, p := range []string{"/%2e%2e/", "/%2e%2e", "/..%2f", "/sub/%2e%2e/%2e%2e/"} {
 		recorder := httptest.NewRecorder()
-		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, p, nil))
+		handler.ServeHTTP(recorder, localRequest(http.MethodGet, p, nil))
 		if strings.Contains(recorder.Body.String(), "outside-secret.md") {
 			t.Fatalf("%s: folder page listed an entry outside the root (status %d)", p, recorder.Code)
 		}
@@ -649,7 +649,7 @@ func TestFolderPageListsSymlinkByNameOnly(t *testing.T) {
 	handler := server.newHandler(http.Dir(rootDir))
 
 	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/", nil))
+	handler.ServeHTTP(recorder, localRequest(http.MethodGet, "/", nil))
 	body := recorder.Body.String()
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("expected status %d, got %d", http.StatusOK, recorder.Code)
@@ -790,7 +790,7 @@ func TestEventsRejectsBadPath(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			recorder := httptest.NewRecorder()
-			handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/__grip/events"+tt.query, nil))
+			handler.ServeHTTP(recorder, localRequest(http.MethodGet, "/__grip/events"+tt.query, nil))
 			if recorder.Code != http.StatusBadRequest {
 				t.Fatalf("expected status %d, got %d", http.StatusBadRequest, recorder.Code)
 			}
@@ -806,14 +806,14 @@ func TestEventsDisabledWithoutReload(t *testing.T) {
 	handler := server.newHandler(http.Dir(dir))
 
 	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/__grip/events?path=/a.md", nil))
+	handler.ServeHTTP(recorder, localRequest(http.MethodGet, "/__grip/events?path=/a.md", nil))
 	if recorder.Code != http.StatusNotFound {
 		t.Fatalf("expected status %d, got %d", http.StatusNotFound, recorder.Code)
 	}
 
 	for _, page := range []string{"/a.md", "/"} {
 		recorder = httptest.NewRecorder()
-		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, page, nil))
+		handler.ServeHTTP(recorder, localRequest(http.MethodGet, page, nil))
 		if strings.Contains(recorder.Body.String(), "live-reload.js") {
 			t.Fatalf("%s: reload script must not load with --no-reload", page)
 		}
@@ -829,14 +829,14 @@ func TestReloadPagesLoadScriptAndDisableCaching(t *testing.T) {
 
 	for _, page := range []string{"/a.md", "/"} {
 		recorder := httptest.NewRecorder()
-		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, page, nil))
+		handler.ServeHTTP(recorder, localRequest(http.MethodGet, page, nil))
 		if !strings.Contains(recorder.Body.String(), `<script src="/static/js/live-reload.js"></script>`) {
 			t.Fatalf("%s: expected the reload script tag", page)
 		}
 	}
 
 	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/img.png", nil))
+	handler.ServeHTTP(recorder, localRequest(http.MethodGet, "/img.png", nil))
 	if got := recorder.Header().Get("Cache-Control"); got != "no-cache" {
 		t.Fatalf("expected Cache-Control no-cache on other files, got %q", got)
 	}
