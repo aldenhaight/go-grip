@@ -133,7 +133,7 @@ Below it, the width toggle (↔) opens a panel to set the content width to 70%, 
 
 By default each open page reloads when something it shows changes: a Markdown page when its file or a local image it references is saved, a folder page when an entry in that folder is added, removed, renamed or written. Saving an unrelated file does not reload the page, and editor temp and swap files are ignored.
 
-go-grip learns about changes from the operating system's change notifications. Some filesystems never deliver them: WSL's mounts of Windows drives (`/mnt/c`) and network shares (NFS, SMB). On Linux, go-grip detects those and checks their folders for changes instead, about twice a second, and less often for large folders. `--watch` overrides the choice: `notify` uses notifications only, and `poll` checks every folder, for a filesystem that is not detected:
+go-grip learns about changes from the operating system's change notifications. Some filesystems never deliver them: WSL's mounts of Windows drives (`/mnt/c`) and network shares (NFS, SMB). On Linux, go-grip detects those and checks their folders for changes instead, at most twice a second, and less often for large folders. NFS clients cache file attributes, so a change on an NFS share can take longer to show. `--watch` overrides the choice: `notify` uses notifications only, and `poll` checks every folder, for a filesystem that is not detected:
 
 ```bash
 go-grip --watch=poll /mnt/share/docs
