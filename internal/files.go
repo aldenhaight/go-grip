@@ -157,8 +157,17 @@ func (r *Root) ReadFile(urlPath string) ([]byte, error) {
 }
 
 // Readme returns the name of the folder's README.md, matched in any letter
-// case. An exact "README.md" wins over other spellings.
+// case. An exact "README.md" wins over other spellings. A README linked to a
+// hidden file is not one.
 func (r *Root) Readme(dirPath string) (name string, ok bool) {
+	name, ok = r.readmeName(dirPath)
+	if ok && linksToHiddenFile(r.fsys, path.Join(dirPath, name)) {
+		return "", false
+	}
+	return name, ok
+}
+
+func (r *Root) readmeName(dirPath string) (name string, ok bool) {
 	entries, err := r.List(dirPath)
 	if err != nil {
 		return "", false
