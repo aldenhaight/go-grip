@@ -153,11 +153,22 @@ go-grip --disable-markdown-feature mathjax README.md
 go-grip --disable-markdown-feature mathjax --disable-markdown-feature mermaid README.md
 ```
 
+Mermaid diagrams can use [iconify](https://icon-sets.iconify.design/) icons such as `logos:docker-icon` once you name their icon packs (the part before the colon) with `--mermaid-icon-pack`.
+The browser then loads a pack from unpkg.com the first time a diagram on the page uses one of its icons, so this option needs network access.
+Without it, go-grip does not load any icon pack.
+
+```bash
+go-grip --mermaid-icon-pack logos README.md
+go-grip --mermaid-icon-pack logos,simple-icons README.md
+```
+
 go-grip logs to stderr. `--log-level` sets how much it prints: `error`, `warn`, `info` (the default) or `debug`. At `info` you only see the startup lines, warnings and errors; `error` hides the startup lines too. `debug` adds a timestamped line for every request (method, path, status, duration), every file system event and whether it was ignored, each debounced reload and how many events it coalesced, and each live reload connection. Attach that output when reporting a reload problem:
 
 ```bash
 go-grip --log-level=debug README.md
 ```
+
+Markdown may contain raw HTML, and a served folder may hold files from anywhere, such as a cloned repository, so go-grip limits what they can do. Scripts in Markdown and served files do not run: pages only run go-grip's own scripts, and a served HTML or SVG file opened on its own runs in a sandbox that allows no script. Other sites cannot embed served files. Files in hidden folders, or hidden themselves (`.env`, `.git/`), are not served, except Markdown and images; their folder pages still work. A symlink that leads outside the served folder is not followed (`--log-level=debug` logs each one refused).
 
 The browser page title is derived from the Markdown filename (`my-guide_v2.md` becomes `My Guide V2`).
 

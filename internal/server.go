@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"html"
 	htmltemplate "html/template"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"net/url"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"text/template"
@@ -39,6 +41,7 @@ type Server struct {
 	watchMode    WatchMode
 	hub          *Hub
 	log          *slog.Logger
+	iconPacks    string
 }
 
 // reloadDebounce collapses the several events an editor writes per save into
@@ -71,6 +74,24 @@ func NewServer(host string, port int, boundingBox bool, browser bool, enableRelo
 		parser:       parser,
 		log:          orDiscard(logger),
 	}
+}
+
+var iconifyPrefix = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+
+// SetMermaidIconPacks makes Mermaid load the named iconify icon packs from
+// unpkg.com when a diagram uses one of their icons. Call it before Serve.
+func (s *Server) SetMermaidIconPacks(names []string) error {
+	normalized := make([]string, len(names))
+	for i, raw := range names {
+		name := strings.ToLower(strings.TrimSpace(raw))
+		// Names go unescaped into layout.html (a text/template) and the unpkg URL.
+		if !iconifyPrefix.MatchString(name) {
+			return fmt.Errorf("invalid icon pack name %q: want an iconify prefix such as logos", raw)
+		}
+		normalized[i] = name
+	}
+	s.iconPacks = strings.Join(normalized, ",")
+	return nil
 }
 
 func (s *Server) Serve(file string) error {
@@ -211,17 +232,18 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 }
 
 func (s *Server) newHandler(fsys http.FileSystem) http.Handler {
+	if dir, ok := fsys.(http.Dir); ok {
+		fsys = newContainedDir(dir, s.log)
+	}
 	root := NewRoot(fsys)
 	fileServer := http.FileServer(fsys)
 	mux := http.NewServeMux()
-	mux.Handle("/static/", http.FileServer(http.FS(defaults.StaticFiles)))
+	mux.Handle("/static/", serveStatic(http.FS(defaults.StaticFiles)))
 
 	if s.reloading() {
 		absRoot := ""
-		if dir, ok := fsys.(http.Dir); ok {
-			if abs, err := filepath.Abs(string(dir)); err == nil {
-				absRoot = abs
-			}
+		if dir, ok := fsys.(containedDir); ok {
+			absRoot = dir.dir
 		}
 		mux.HandleFunc(eventsPath, func(w http.ResponseWriter, r *http.Request) {
 			s.serveEvents(w, r, root, absRoot)
@@ -238,18 +260,23 @@ func (s *Server) newHandler(fsys http.FileSystem) http.Handler {
 			return
 		}
 
+		if hiddenRawFile(r.URL.Path) || linksToHiddenFile(fsys, r.URL.Path) {
+			http.NotFound(w, r)
+			return
+		}
+		setRawFilePolicy(w, r.URL.Path)
 		fileServer.ServeHTTP(w, r)
 	})
 
 	if !s.reloading() {
-		return s.logRequests(s.rejectForeignHost(mux))
+		return s.logRequests(s.rejectForeignHost(hardenResponses(mux)))
 	}
 	// While reload is on, make the browser revalidate everything, so a
 	// reload never shows a heuristically cached image or stylesheet.
-	return s.logRequests(s.rejectForeignHost(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return s.logRequests(s.rejectForeignHost(hardenResponses(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-cache")
 		mux.ServeHTTP(w, r)
-	})))
+	}))))
 }
 
 // reloadWriteTimeout bounds how long sending one reload message may block on
@@ -433,6 +460,7 @@ func (s *Server) serveMarkdown(w http.ResponseWriter, r *http.Request, root *Roo
 		Title:        html.EscapeString(s.pageTitle(r.URL.Path)),
 		Reload:       s.reloading(),
 		Features:     s.parser.TemplateFeatures(),
+		IconPacks:    s.iconPacks,
 		BackHref:     html.EscapeString(backHref(r.URL.Path)),
 		BackLabel:    html.EscapeString(backLabel(r.URL.Path)),
 	})
@@ -442,6 +470,7 @@ func (s *Server) serveMarkdown(w http.ResponseWriter, r *http.Request, root *Roo
 	}
 
 	w.Header().Set("Content-Type", "text/html")
+	setPagePolicy(w, r)
 	_, _ = w.Write(buf.Bytes())
 }
 
@@ -505,6 +534,7 @@ func (s *Server) serveFolder(w http.ResponseWriter, r *http.Request, root *Root)
 		IsListing:    true,
 		Reload:       s.reloading(),
 		Features:     s.parser.TemplateFeatures(),
+		IconPacks:    s.iconPacks,
 	})
 	if err != nil {
 		s.serverError(w, r, err)
@@ -512,6 +542,7 @@ func (s *Server) serveFolder(w http.ResponseWriter, r *http.Request, root *Root)
 	}
 
 	w.Header().Set("Content-Type", "text/html")
+	setPagePolicy(w, r)
 	_, _ = w.Write(buf.Bytes())
 }
 
@@ -535,6 +566,8 @@ type htmlStruct struct {
 	// Features reports which optional Markdown features are enabled, so the
 	// template only loads their assets when needed.
 	Features map[string]bool
+	// IconPacks is split on "," by mermaid-init.js.
+	IconPacks string
 }
 
 func (s *Server) pageTitle(filename string) string {
