@@ -162,7 +162,7 @@ go-grip logs to stderr. `--log-level` sets how much it prints: `error`, `warn`, 
 go-grip --log-level=debug README.md
 ```
 
-Markdown may contain raw HTML, and a served folder may hold files from anywhere, such as a cloned repository, so go-grip limits what they can do. Scripts in Markdown and served files do not run: pages only run go-grip's own scripts, and a served HTML or SVG file opened on its own runs in a sandbox. Other sites cannot embed served files. Files in hidden folders, or hidden themselves (`.env`, `.git/`), are not served, except Markdown and images; their folder pages still work. A symlink that leads outside the served folder is not followed.
+Markdown may contain raw HTML, and a served folder may hold files from anywhere, such as a cloned repository, so go-grip limits what they can do. Scripts in Markdown and served files do not run: pages only run go-grip's own scripts, and a served HTML or SVG file opened on its own runs in a sandbox that allows no script. Other sites cannot embed served files. Files in hidden folders, or hidden themselves (`.env`, `.git/`), are not served, except Markdown and images; their folder pages still work. A symlink that leads outside the served folder is not followed (`--log-level=debug` logs each one refused).
 
 The browser page title is derived from the Markdown filename (`my-guide_v2.md` becomes `My Guide V2`).
 

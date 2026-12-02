@@ -3,7 +3,7 @@ package internal
 import (
 	"errors"
 	"io/fs"
-	"mime"
+	"log/slog"
 	"net/http"
 	"os"
 	"path"
@@ -41,13 +41,46 @@ func setPagePolicy(w http.ResponseWriter, r *http.Request) {
 }
 
 // setRawFilePolicy marks a response as a served file. Opened on its own, an
-// HTML or SVG file then runs in a sandbox with no script and no origin.
-// Browsers will not show a PDF in a sandbox, and a PDF runs no page script.
+// HTML or SVG file then runs in a sandbox with no script, no forms and no
+// popups. It keeps its origin, which without script reads nothing, so its own
+// stylesheets and images pass Cross-Origin-Resource-Policy. Browsers will not
+// show a PDF in a sandbox, and a PDF runs no page script.
 func setRawFilePolicy(w http.ResponseWriter, urlPath string) {
-	if mime.TypeByExtension(path.Ext(urlPath)) == "application/pdf" {
+	if strings.EqualFold(path.Ext(urlPath), ".pdf") {
 		return
 	}
-	w.Header().Set("Content-Security-Policy", "sandbox")
+	w.Header().Set("Content-Security-Policy", "sandbox allow-same-origin")
+}
+
+// staticTypes fixes the types of go-grip's own scripts and stylesheets. Go
+// takes types from the system MIME table, which on Windows is the registry
+// and may map .js to text/plain; under nosniff the browser would then refuse
+// to run the page scripts.
+var staticTypes = map[string]string{
+	".css": "text/css; charset=utf-8",
+	".js":  "text/javascript; charset=utf-8",
+	".mjs": "text/javascript; charset=utf-8",
+}
+
+// staticType returns the Content-Type for the static file name, given the
+// type the system table reports.
+func staticType(name, system string) string {
+	if t, ok := staticTypes[strings.ToLower(path.Ext(name))]; ok {
+		return t
+	}
+	return system
+}
+
+// serveStatic serves go-grip's embedded files with fixed script and
+// stylesheet types.
+func serveStatic(fsys http.FileSystem) http.Handler {
+	files := http.FileServer(fsys)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if t := staticType(r.URL.Path, ""); t != "" {
+			w.Header().Set("Content-Type", t)
+		}
+		files.ServeHTTP(w, r)
+	})
 }
 
 // scriptDestinations are the Sec-Fetch-Dest values of requests whose
@@ -100,21 +133,23 @@ func hiddenRawFile(urlPath string) bool {
 
 // containedDir is an http.Dir that refuses any path resolving, through
 // symlinks, to somewhere outside the served folder. It opens the resolved
-// path, so a link swapped after the check is not followed.
+// path, so the final link is not re-read after the check; a local user who
+// can swap folders inside the served one mid-request is out of scope.
 type containedDir struct {
 	root string // absolute, symlinks resolved
+	log  *slog.Logger
 }
 
 // newContainedDir wraps dir. If dir cannot be resolved, every Open fails.
-func newContainedDir(dir http.Dir) containedDir {
+func newContainedDir(dir http.Dir, logger *slog.Logger) containedDir {
 	abs, err := filepath.Abs(string(dir))
 	if err == nil {
 		abs, err = filepath.EvalSymlinks(abs)
 	}
 	if err != nil {
-		return containedDir{}
+		return containedDir{log: orDiscard(logger)}
 	}
-	return containedDir{root: abs}
+	return containedDir{root: abs, log: orDiscard(logger)}
 }
 
 func (c containedDir) Open(name string) (http.File, error) {
@@ -135,6 +170,7 @@ func (c containedDir) Open(name string) (http.File, error) {
 	}
 	rel, err := filepath.Rel(c.root, resolved)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		c.log.Debug("symlink leads outside the served folder", "path", name, "target", resolved)
 		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
 	}
 	f, err := os.Open(resolved) //nolint:gosec // resolved is checked to be inside root

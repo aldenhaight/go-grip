@@ -224,12 +224,12 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 
 func (s *Server) newHandler(fsys http.FileSystem) http.Handler {
 	if dir, ok := fsys.(http.Dir); ok {
-		fsys = newContainedDir(dir)
+		fsys = newContainedDir(dir, s.log)
 	}
 	root := NewRoot(fsys)
 	fileServer := http.FileServer(fsys)
 	mux := http.NewServeMux()
-	mux.Handle("/static/", http.FileServer(http.FS(defaults.StaticFiles)))
+	mux.Handle("/static/", serveStatic(http.FS(defaults.StaticFiles)))
 
 	if s.reloading() {
 		absRoot := ""

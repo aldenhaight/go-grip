@@ -1,6 +1,8 @@
 package internal
 
 import (
+	"bytes"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -86,8 +88,8 @@ func TestRawFilesAreSandboxed(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s: status %d", p, rec.Code)
 		}
-		if got := rec.Header().Get("Content-Security-Policy"); got != "sandbox" {
-			t.Errorf("%s: Content-Security-Policy = %q, want sandbox", p, got)
+		if got := rec.Header().Get("Content-Security-Policy"); got != "sandbox allow-same-origin" {
+			t.Errorf("%s: Content-Security-Policy = %q, want a sandbox", p, got)
 		}
 	}
 	// Browsers refuse to show a PDF in a sandbox; a PDF runs no page script.
@@ -211,5 +213,58 @@ func TestSymlinksStayInsideRoot(t *testing.T) {
 		if rec := get(t, h, p, nil); rec.Code != http.StatusOK {
 			t.Errorf("%s: status %d, want 200", p, rec.Code)
 		}
+	}
+}
+
+// A served HTML file keeps its own stylesheets and images: its sandbox
+// keeps the origin, so same-origin resource checks pass, but runs no script.
+func TestRawFileSandboxKeepsOrigin(t *testing.T) {
+	t.Parallel()
+
+	h, _ := hardenedHandler(t, map[string]string{"site/index.html": "<link rel=stylesheet href=a.css>"})
+	got := get(t, h, "/site/index.html", nil).Header().Get("Content-Security-Policy")
+	if got != "sandbox allow-same-origin" {
+		t.Fatalf("Content-Security-Policy = %q, want sandbox allow-same-origin", got)
+	}
+}
+
+// go-grip's own scripts must keep a script type under nosniff, even where
+// the system MIME table (the Windows registry) maps .js to text/plain.
+func TestStaticAssetsHaveFixedTypes(t *testing.T) {
+	t.Parallel()
+
+	h, _ := hardenedHandler(t, nil)
+	for p, want := range map[string]string{
+		"/static/js/theme-switch.js":   "text/javascript; charset=utf-8",
+		"/static/css/theme-switch.css": "text/css; charset=utf-8",
+	} {
+		if got := get(t, h, p, nil).Header().Get("Content-Type"); got != want {
+			t.Errorf("%s: Content-Type = %q, want %q", p, got, want)
+		}
+	}
+	if got := staticType("x.js", "text/plain"); got != "text/javascript; charset=utf-8" {
+		t.Errorf("staticType ignored a wrong system type for .js: %q", got)
+	}
+}
+
+func TestContainedDirLogsRefusedSymlink(t *testing.T) {
+	t.Parallel()
+
+	parent := t.TempDir()
+	root := filepath.Join(parent, "root")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.Symlink(parent, filepath.Join(root, "up")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	var buf bytes.Buffer
+	server := NewServer("localhost", 6419, false, false, false, NewParser(nil), NewLogger(&buf, slog.LevelDebug))
+	h := server.newHandler(http.Dir(root))
+	if rec := get(t, h, "/up/", nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("status %d, want 404", rec.Code)
+	}
+	if !strings.Contains(buf.String(), "symlink leads outside the served folder") {
+		t.Fatalf("expected a debug line for the refused symlink, got %q", buf.String())
 	}
 }
