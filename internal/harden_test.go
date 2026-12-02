@@ -247,6 +247,53 @@ func TestStaticAssetsHaveFixedTypes(t *testing.T) {
 	}
 }
 
+// A visible name linked to a hidden file is as hidden as the file.
+func TestSymlinkToHiddenFileIsHidden(t *testing.T) {
+	t.Parallel()
+
+	h, dir := hardenedHandler(t, map[string]string{".env": "TOKEN=x", ".git/config": "[core]", ".github/a.md": "# A\n"})
+	for link, target := range map[string]string{"env.txt": ".env", "repo": ".git", "gh": ".github"} {
+		if err := os.Symlink(target, filepath.Join(dir, link)); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+	}
+	for _, p := range []string{"/env.txt", "/repo/config"} {
+		if rec := get(t, h, p, nil); rec.Code != http.StatusNotFound {
+			t.Errorf("%s: status %d, want 404", p, rec.Code)
+		}
+	}
+	if rec := get(t, h, "/gh/a.md", nil); rec.Code != http.StatusOK {
+		t.Errorf("Markdown through a link to a hidden folder: status %d, want 200", rec.Code)
+	}
+}
+
+// Browsers normalise dot segments before sending, so a request that still
+// has one, or an empty segment under /static/, is not from a page. It must
+// not be redirected: a script policy path does not survive a redirect.
+func TestUncleanPathsAreNotRedirected(t *testing.T) {
+	t.Parallel()
+
+	h, _ := hardenedHandler(t, map[string]string{"evil.js": "alert(1)", "a.md": "# A\n"})
+	for _, p := range []string{"/static/../evil.js", "/static//..//evil.js", "/static/js/./theme-switch.js", "/static//js/theme-switch.js", "/./a.md"} {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.URL.Path = p
+		req.Host = "localhost:6419"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("%s: status %d (Location %q), want 404", p, rec.Code, rec.Header().Get("Location"))
+		}
+	}
+}
+
+func TestPagePolicyRefusesForms(t *testing.T) {
+	t.Parallel()
+
+	if got := pagePolicy("localhost:6419"); !strings.Contains(got, "form-action 'none'") {
+		t.Fatalf("policy %q lacks form-action 'none'", got)
+	}
+}
+
 func TestContainedDirLogsRefusedSymlink(t *testing.T) {
 	t.Parallel()
 

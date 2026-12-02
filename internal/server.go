@@ -234,7 +234,7 @@ func (s *Server) newHandler(fsys http.FileSystem) http.Handler {
 	if s.reloading() {
 		absRoot := ""
 		if dir, ok := fsys.(containedDir); ok {
-			absRoot = dir.root
+			absRoot = dir.dir
 		}
 		mux.HandleFunc(eventsPath, func(w http.ResponseWriter, r *http.Request) {
 			s.serveEvents(w, r, root, absRoot)
@@ -251,7 +251,7 @@ func (s *Server) newHandler(fsys http.FileSystem) http.Handler {
 			return
 		}
 
-		if hiddenRawFile(r.URL.Path) {
+		if hiddenRawFile(r.URL.Path) || linksToHiddenFile(fsys, r.URL.Path) {
 			http.NotFound(w, r)
 			return
 		}

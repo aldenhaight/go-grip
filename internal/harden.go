@@ -25,14 +25,14 @@ var cspHost = regexp.MustCompile(`^[A-Za-z0-9.-]+(:[0-9]+)?$`)
 // pagePolicy is the Content-Security-Policy of a rendered page requested
 // with Host host. Scripts load only from go-grip's own /static/ files, so
 // script in Markdown never runs. Where the host cannot be named it falls
-// back to 'self', and serveScriptGuard keeps served files from loading as
-// scripts.
+// back to 'self', and hardenResponses keeps served files from loading as
+// scripts in browsers that send Sec-Fetch-Dest. Pages submit no forms.
 func pagePolicy(host string) string {
 	src := "'self'"
 	if cspHost.MatchString(host) {
 		src = "http://" + host + "/static/"
 	}
-	return "script-src " + src + "; object-src 'none'; base-uri 'none'"
+	return "script-src " + src + "; object-src 'none'; base-uri 'none'; form-action 'none'"
 }
 
 // setPagePolicy marks a response as a rendered page.
@@ -101,12 +101,34 @@ func hardenResponses(next http.Handler) http.Handler {
 		h := w.Header()
 		h.Set("Cross-Origin-Resource-Policy", "same-origin")
 		h.Set("X-Content-Type-Options", "nosniff")
+		if uncleanPath(r.URL.Path) {
+			http.NotFound(w, r)
+			return
+		}
 		if scriptDestinations[r.Header.Get("Sec-Fetch-Dest")] && !strings.HasPrefix(r.URL.Path, "/static/") {
 			http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// uncleanPath reports a path with a "." or ".." segment, or an empty one
+// under /static/. Browsers remove dot segments before sending, and the mux
+// would redirect such a path to its clean form; a script policy's path does
+// not survive a redirect, so /static/../x.js would load x.js as a script.
+func uncleanPath(urlPath string) bool {
+	segs := strings.Split(urlPath, "/")
+	static := strings.HasPrefix(urlPath, "/static/")
+	for i, seg := range segs {
+		if seg == "." || seg == ".." {
+			return true
+		}
+		if static && seg == "" && i > 0 && i < len(segs)-1 {
+			return true
+		}
+	}
+	return false
 }
 
 // imageExts are the file types served from hidden folders, so a README can
@@ -132,50 +154,130 @@ func hiddenRawFile(urlPath string) bool {
 }
 
 // containedDir is an http.Dir that refuses any path resolving, through
-// symlinks, to somewhere outside the served folder. It opens the resolved
-// path, so the final link is not re-read after the check; a local user who
-// can swap folders inside the served one mid-request is out of scope.
+// symlinks, to somewhere outside the served folder. Files are opened through
+// an os.Root, which refuses such paths as it walks them, so a link swapped
+// between a check and the open cannot lead outside either.
 type containedDir struct {
-	root string // absolute, symlinks resolved
+	dir  string   // absolute, symlinks resolved
+	root *os.Root // nil if the folder could not be opened
 	log  *slog.Logger
 }
 
-// newContainedDir wraps dir. If dir cannot be resolved, every Open fails.
+// newContainedDir wraps dir. If dir cannot be opened, every Open fails.
 func newContainedDir(dir http.Dir, logger *slog.Logger) containedDir {
+	c := containedDir{log: orDiscard(logger)}
 	abs, err := filepath.Abs(string(dir))
 	if err == nil {
 		abs, err = filepath.EvalSymlinks(abs)
 	}
 	if err != nil {
-		return containedDir{log: orDiscard(logger)}
+		c.log.Error("❌ cannot resolve the served folder", "dir", string(dir), "err", err)
+		return c
 	}
-	return containedDir{root: abs, log: orDiscard(logger)}
+	root, err := os.OpenRoot(abs)
+	if err != nil {
+		c.log.Error("❌ cannot open the served folder", "dir", abs, "err", err)
+		return c
+	}
+	c.dir, c.root = abs, root
+	return c
+}
+
+func notExist(name string) error {
+	return &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
+}
+
+// rel returns name relative to the served folder, as an OS path.
+func (c containedDir) rel(name string) (string, error) {
+	if filepath.Separator != '/' && strings.ContainsRune(name, filepath.Separator) {
+		return "", errors.New("http: invalid character in file path")
+	}
+	rel := strings.TrimPrefix(path.Clean("/"+name), "/")
+	if rel == "" {
+		rel = "."
+	}
+	return filepath.FromSlash(rel), nil
+}
+
+// resolve returns the URL path name leads to inside the served folder once
+// symlinks are followed, or false if it leads outside or does not exist.
+func (c containedDir) resolve(name string) (string, bool) {
+	if c.root == nil {
+		return "", false
+	}
+	rel, err := c.rel(name)
+	if err != nil {
+		return "", false
+	}
+	resolved, err := filepath.EvalSymlinks(filepath.Join(c.dir, rel))
+	if err != nil {
+		return "", false
+	}
+	inside, err := filepath.Rel(c.dir, resolved)
+	if err != nil || inside == ".." || strings.HasPrefix(inside, ".."+string(filepath.Separator)) {
+		c.log.Debug("symlink leads outside the served folder", "path", name, "target", resolved)
+		return "", false
+	}
+	return "/" + filepath.ToSlash(inside), true
 }
 
 func (c containedDir) Open(name string) (http.File, error) {
-	if c.root == "" {
-		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
+	if c.root == nil {
+		return nil, notExist(name)
 	}
-	if filepath.Separator != '/' && strings.ContainsRune(name, filepath.Separator) {
-		return nil, errors.New("http: invalid character in file path")
-	}
-	full := filepath.Join(c.root, filepath.FromSlash(path.Clean("/"+name)))
-	resolved, err := filepath.EvalSymlinks(full)
-	if errors.Is(err, syscall.ENOTDIR) {
-		// A path through a file, as http.Dir reports it.
-		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
-	}
+	rel, err := c.rel(name)
 	if err != nil {
 		return nil, err
 	}
-	rel, err := filepath.Rel(c.root, resolved)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		c.log.Debug("symlink leads outside the served folder", "path", name, "target", resolved)
-		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
+	f, err := c.root.Open(rel)
+	if err == nil {
+		return f, nil
 	}
-	f, err := os.Open(resolved) //nolint:gosec // resolved is checked to be inside root
-	if err != nil {
-		return nil, err
+	if isOpenError(err) {
+		return nil, mapOpenError(name, err)
 	}
-	return f, nil
+	// os.Root refuses a link that leads outside the folder, and also any
+	// absolute link. One whose target is inside is opened by its target's
+	// path, which has no links left to follow, still through the Root.
+	resolved, ok := c.resolve(name)
+	if !ok {
+		return nil, notExist(name)
+	}
+	if rel, err = c.rel(resolved); err != nil {
+		return nil, notExist(name)
+	}
+	f, err = c.root.Open(rel)
+	if err == nil {
+		return f, nil
+	}
+	if isOpenError(err) {
+		return nil, mapOpenError(name, err)
+	}
+	return nil, notExist(name)
+}
+
+// isOpenError reports an error opening an existing path or a missing one,
+// as opposed to os.Root refusing to follow a link.
+func isOpenError(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, fs.ErrPermission)
+}
+
+// mapOpenError reports an open error as http.Dir does: a path through a
+// file (ENOTDIR) does not exist.
+func mapOpenError(name string, err error) error {
+	if errors.Is(err, fs.ErrPermission) {
+		return err
+	}
+	return notExist(name)
+}
+
+// linksToHiddenFile reports whether urlPath reaches, through a symlink, a
+// file hiddenRawFile refuses.
+func linksToHiddenFile(fsys http.FileSystem, urlPath string) bool {
+	c, ok := fsys.(containedDir)
+	if !ok {
+		return false
+	}
+	resolved, ok := c.resolve(urlPath)
+	return ok && hiddenRawFile(resolved)
 }
