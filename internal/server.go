@@ -223,6 +223,9 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 }
 
 func (s *Server) newHandler(fsys http.FileSystem) http.Handler {
+	if dir, ok := fsys.(http.Dir); ok {
+		fsys = newContainedDir(dir)
+	}
 	root := NewRoot(fsys)
 	fileServer := http.FileServer(fsys)
 	mux := http.NewServeMux()
@@ -230,10 +233,8 @@ func (s *Server) newHandler(fsys http.FileSystem) http.Handler {
 
 	if s.reloading() {
 		absRoot := ""
-		if dir, ok := fsys.(http.Dir); ok {
-			if abs, err := filepath.Abs(string(dir)); err == nil {
-				absRoot = abs
-			}
+		if dir, ok := fsys.(containedDir); ok {
+			absRoot = dir.root
 		}
 		mux.HandleFunc(eventsPath, func(w http.ResponseWriter, r *http.Request) {
 			s.serveEvents(w, r, root, absRoot)
@@ -250,18 +251,23 @@ func (s *Server) newHandler(fsys http.FileSystem) http.Handler {
 			return
 		}
 
+		if hiddenRawFile(r.URL.Path) {
+			http.NotFound(w, r)
+			return
+		}
+		setRawFilePolicy(w, r.URL.Path)
 		fileServer.ServeHTTP(w, r)
 	})
 
 	if !s.reloading() {
-		return s.logRequests(mux)
+		return s.logRequests(hardenResponses(mux))
 	}
 	// While reload is on, make the browser revalidate everything, so a
 	// reload never shows a heuristically cached image or stylesheet.
-	return s.logRequests(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return s.logRequests(hardenResponses(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-cache")
 		mux.ServeHTTP(w, r)
-	}))
+	})))
 }
 
 // serveEvents streams Server-Sent Events to one page: a "reload" event each
@@ -444,6 +450,7 @@ func (s *Server) serveMarkdown(w http.ResponseWriter, r *http.Request, root *Roo
 	}
 
 	w.Header().Set("Content-Type", "text/html")
+	setPagePolicy(w, r)
 	_, _ = w.Write(buf.Bytes())
 }
 
@@ -515,6 +522,7 @@ func (s *Server) serveFolder(w http.ResponseWriter, r *http.Request, root *Root)
 	}
 
 	w.Header().Set("Content-Type", "text/html")
+	setPagePolicy(w, r)
 	_, _ = w.Write(buf.Bytes())
 }
 
