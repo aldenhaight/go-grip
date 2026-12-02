@@ -26,10 +26,10 @@ func pollInterval(scan, lo, hi time.Duration) time.Duration {
 }
 
 // pollSource is an EventSource that finds changes by re-reading each folder
-// and comparing the entries' size, modification time and type. It is for
-// filesystems that do not deliver change notifications, such as WSL's
-// mounts of Windows drives and network shares. A rename shows up as a
-// removal and a creation, or as a write when it replaces an existing name.
+// and comparing its entries. It is for filesystems that do not deliver
+// change notifications, such as WSL's mounts of Windows drives and network
+// shares. A rename shows up as a removal and a creation, or as a write when
+// it replaces an existing name.
 type pollSource struct {
 	lo, hi time.Duration
 	events chan fsnotify.Event
@@ -37,12 +37,16 @@ type pollSource struct {
 
 	ctx  context.Context
 	stop context.CancelFunc
+	wg   sync.WaitGroup // running pollers
 
-	mu   sync.Mutex
-	dirs map[string]context.CancelFunc
+	mu     sync.Mutex
+	dirs   map[string]context.CancelFunc
+	closed bool
 }
 
-// entryState is what a scan records about one folder entry.
+// entryState is what a scan records about one folder entry. For a
+// subfolder only its presence and type count: its modification time changes
+// whenever something inside it does, which is not a change to this folder.
 type entryState struct {
 	size int64
 	mod  int64 // modification time, Unix nanoseconds
@@ -67,8 +71,22 @@ func newPollSource(lo, hi time.Duration) *pollSource {
 func (p *pollSource) Events() <-chan fsnotify.Event { return p.events }
 func (p *pollSource) Errors() <-chan error          { return p.errs }
 
-// Close stops polling every folder.
-func (p *pollSource) Close() { p.stop() }
+// Close stops polling every folder, then closes the event and error
+// channels. Further calls do nothing.
+func (p *pollSource) Close() error {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return nil
+	}
+	p.closed = true
+	p.mu.Unlock()
+	p.stop()
+	p.wg.Wait()
+	close(p.events)
+	close(p.errs)
+	return nil
+}
 
 // Add reads dir once as the baseline, then polls it until Remove. Adding a
 // folder that is already polled does nothing.
@@ -76,7 +94,11 @@ func (p *pollSource) Add(dir string) error {
 	dir = filepath.Clean(dir)
 	p.mu.Lock()
 	_, watched := p.dirs[dir]
+	closed := p.closed
 	p.mu.Unlock()
+	if closed {
+		return fsnotify.ErrClosed
+	}
 	if watched {
 		return nil
 	}
@@ -90,11 +112,15 @@ func (p *pollSource) Add(dir string) error {
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.closed {
+		return fsnotify.ErrClosed
+	}
 	if _, watched := p.dirs[dir]; watched {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(p.ctx)
 	p.dirs[dir] = cancel
+	p.wg.Add(1)
 	go p.poll(ctx, dir, base, scan)
 	return nil
 }
@@ -112,8 +138,10 @@ func (p *pollSource) Remove(dir string) error {
 }
 
 func (p *pollSource) poll(ctx context.Context, dir string, prev snapshot, scan time.Duration) {
+	defer p.wg.Done()
 	timer := time.NewTimer(pollInterval(scan, p.lo, p.hi))
 	defer timer.Stop()
+	failing := false
 	for {
 		select {
 		case <-ctx.Done():
@@ -123,25 +151,37 @@ func (p *pollSource) poll(ctx context.Context, dir string, prev snapshot, scan t
 		start := time.Now()
 		next, err := scanFolder(dir)
 		scan = time.Since(start)
-		if err != nil {
+		switch {
+		case err != nil:
 			// The folder may be gone for a moment, for example while it is
-			// replaced. Report it and keep the last baseline.
-			select {
-			case p.errs <- err:
-			case <-ctx.Done():
-				return
+			// replaced, or for good. Report the first failure of a run and
+			// keep the last baseline.
+			if !failing {
+				failing = true
+				if !send(ctx, p.errs, err) {
+					return
+				}
 			}
-		} else {
+		default:
+			failing = false
 			for _, ev := range diffSnapshots(dir, prev, next) {
-				select {
-				case p.events <- ev:
-				case <-ctx.Done():
+				if !send(ctx, p.events, ev) {
 					return
 				}
 			}
 			prev = next
 		}
 		timer.Reset(pollInterval(scan, p.lo, p.hi))
+	}
+}
+
+// send delivers v on ch, or reports false once ctx is done.
+func send[T any](ctx context.Context, ch chan<- T, v T) bool {
+	select {
+	case ch <- v:
+		return true
+	case <-ctx.Done():
+		return false
 	}
 }
 
@@ -152,6 +192,10 @@ func scanFolder(dir string) (snapshot, error) {
 	}
 	snap := make(snapshot, len(entries))
 	for _, e := range entries {
+		if e.IsDir() {
+			snap[e.Name()] = entryState{mode: fs.ModeDir}
+			continue
+		}
 		info, err := e.Info()
 		if err != nil {
 			continue // removed since ReadDir; the next scan settles it

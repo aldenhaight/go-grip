@@ -3,6 +3,7 @@ package internal
 import (
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/fsnotify/fsnotify"
 )
@@ -102,6 +103,49 @@ func TestNewWatchSourceModes(t *testing.T) {
 	}
 	if _, ok := auto.(*routedSource); !ok {
 		t.Fatalf("auto mode: got %T, want *routedSource", auto)
+	}
+
+	for _, src := range []EventSource{poll, notify, auto} {
+		if err := src.Close(); err != nil {
+			t.Fatalf("close %T: %v", src, err)
+		}
+	}
+
+	if _, err := newWatchSource("inotify", nil); err == nil {
+		t.Fatal("expected an unknown mode to be an error")
+	}
+}
+
+func TestRoutedSourceCloseClosesEverything(t *testing.T) {
+	t.Parallel()
+
+	notify, poll := newPollSource(testPoll, 50*testPoll), newPollSource(testPoll, 50*testPoll)
+	src := newRoutedSource(notify, poll, func(string) bool { return true }, nil)
+	dir := t.TempDir()
+	if err := src.Add(dir); err != nil {
+		t.Fatalf("add: %v", err)
+	}
+	// Nobody reads, so a forwarder may be blocked sending; Close must not hang.
+	replaceFile(t, filepath.Join(dir, "a.md"), "# A\n")
+	time.Sleep(5 * testPoll)
+
+	done := make(chan error, 1)
+	go func() { done <- src.Close() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("close: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close did not return")
+	}
+	for _, ch := range []<-chan fsnotify.Event{src.Events(), notify.Events(), poll.Events()} {
+		if _, ok := <-ch; ok {
+			t.Fatal("expected every events channel to be closed")
+		}
+	}
+	if err := src.Close(); err != nil {
+		t.Fatalf("second close: %v", err)
 	}
 }
 

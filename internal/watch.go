@@ -1,6 +1,8 @@
 package internal
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"path/filepath"
@@ -49,6 +51,9 @@ func newWatchSource(mode WatchMode, logger *slog.Logger) (EventSource, error) {
 		return newPollSource(minPollInterval, maxPollInterval), nil
 	case WatchNotify:
 		return newFsnotifySource()
+	case WatchAuto, "":
+	default:
+		return nil, fmt.Errorf("unknown watch mode %q", mode)
 	}
 	notify, err := newFsnotifySource()
 	if err != nil {
@@ -69,12 +74,21 @@ type routedSource struct {
 	events       chan fsnotify.Event
 	errs         chan error
 
+	// ctx is cancelled by Close, which stops the forwarders.
+	ctx        context.Context
+	stop       context.CancelFunc
+	forwarding sync.WaitGroup
+	closeOnce  sync.Once
+
 	mu     sync.Mutex
 	routes map[string]EventSource
 }
 
 func newRoutedSource(notify, poll EventSource, usePoll func(string) bool, logger *slog.Logger) *routedSource {
+	ctx, stop := context.WithCancel(context.Background())
 	r := &routedSource{
+		ctx:     ctx,
+		stop:    stop,
 		notify:  notify,
 		poll:    poll,
 		usePoll: usePoll,
@@ -84,29 +98,50 @@ func newRoutedSource(notify, poll EventSource, usePoll func(string) bool, logger
 		routes:  make(map[string]EventSource),
 	}
 	for _, src := range []EventSource{notify, poll} {
+		r.forwarding.Add(1)
 		go r.forward(src)
 	}
 	return r
 }
 
+// Close closes both watchers, then r's channels. Further calls do nothing.
+func (r *routedSource) Close() error {
+	var err error
+	r.closeOnce.Do(func() {
+		r.stop()
+		err = errors.Join(r.notify.Close(), r.poll.Close())
+		r.forwarding.Wait()
+		close(r.events)
+		close(r.errs)
+	})
+	return err
+}
+
 // forward copies src's events and errors to r's channels until both of
-// src's channels are closed.
+// src's channels are closed or r is closed.
 func (r *routedSource) forward(src EventSource) {
+	defer r.forwarding.Done()
 	events, errs := src.Events(), src.Errors()
 	for events != nil || errs != nil {
 		select {
+		case <-r.ctx.Done():
+			return
 		case ev, ok := <-events:
 			if !ok {
 				events = nil
 				continue
 			}
-			r.events <- ev
+			if !send(r.ctx, r.events, ev) {
+				return
+			}
 		case err, ok := <-errs:
 			if !ok {
 				errs = nil
 				continue
 			}
-			r.errs <- err
+			if !send(r.ctx, r.errs, err) {
+				return
+			}
 		}
 	}
 }

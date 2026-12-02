@@ -49,6 +49,7 @@ func (f *fakeSource) Remove(dir string) error {
 
 func (f *fakeSource) Events() <-chan fsnotify.Event { return f.events }
 func (f *fakeSource) Errors() <-chan error          { return f.errs }
+func (f *fakeSource) Close() error                  { return nil }
 
 func (f *fakeSource) calls() (added, removed []string) {
 	f.mu.Lock()
