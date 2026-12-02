@@ -272,12 +272,13 @@ func mapOpenError(name string, err error) error {
 }
 
 // linksToHiddenFile reports whether urlPath reaches, through a symlink, a
-// file hiddenRawFile refuses.
+// hidden file go-grip serves under its own name neither raw nor rendered:
+// one hiddenRawFile refuses that is not Markdown.
 func linksToHiddenFile(fsys http.FileSystem, urlPath string) bool {
 	c, ok := fsys.(containedDir)
 	if !ok {
 		return false
 	}
 	resolved, ok := c.resolve(urlPath)
-	return ok && hiddenRawFile(resolved)
+	return ok && hiddenRawFile(resolved) && !isMarkdownName(resolved)
 }

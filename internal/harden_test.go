@@ -267,6 +267,29 @@ func TestSymlinkToHiddenFileIsHidden(t *testing.T) {
 	}
 }
 
+// A Markdown name, or a folder's README, linked to a hidden file does not
+// render it. One linked to hidden Markdown does, as that Markdown would.
+func TestMarkdownLinkToHiddenFileIsHidden(t *testing.T) {
+	t.Parallel()
+
+	h, dir := hardenedHandler(t, map[string]string{".env": "TOKEN=x", ".claude/plan.md": "# Plan\n", "docs/.keep": ""})
+	for link, target := range map[string]string{"x.md": ".env", "plan.md": ".claude/plan.md", "docs/README.md": "../.env"} {
+		if err := os.Symlink(target, filepath.Join(dir, filepath.FromSlash(link))); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+	}
+	if rec := get(t, h, "/x.md", nil); rec.Code != http.StatusNotFound {
+		t.Errorf("/x.md: status %d, want 404", rec.Code)
+	}
+	if rec := get(t, h, "/plan.md", nil); rec.Code != http.StatusOK {
+		t.Errorf("/plan.md: status %d, want 200", rec.Code)
+	}
+	rec := get(t, h, "/docs/", nil)
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "TOKEN") {
+		t.Errorf("/docs/: status %d, README rendered a hidden file: %v", rec.Code, strings.Contains(rec.Body.String(), "TOKEN"))
+	}
+}
+
 // Browsers normalise dot segments before sending, so a request that still
 // has one, or an empty segment under /static/, is not from a page. It must
 // not be redirected: a script policy path does not survive a redirect.

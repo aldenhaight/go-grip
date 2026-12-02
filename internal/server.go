@@ -253,6 +253,10 @@ func (s *Server) newHandler(fsys http.FileSystem) http.Handler {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		switch root.Classify(r.URL.Path) {
 		case KindMarkdown:
+			if linksToHiddenFile(fsys, r.URL.Path) {
+				http.NotFound(w, r)
+				return
+			}
 			s.serveMarkdown(w, r, root)
 			return
 		case KindDir:
